@@ -1,8 +1,9 @@
 import os
-import numpy as np
-import pandas as pd
 import matplotlib.font_manager as fm
 import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
 import streamlit as st
 
 st.set_page_config(
@@ -13,32 +14,31 @@ st.set_page_config(
 
 
 def configure_korean_font() -> None:
-    """리눅스/로컬 환경에 설치된 나눔 계열 한글 폰트를 찾아 Matplotlib에 적용"""
-    font_paths = ["/usr/share/fonts", "/System/Library/Fonts", "C:/Windows/Fonts"]
-    candidate_files = []
-    for path in font_paths:
-        if os.path.exists(path):
-            for f in fm.findSystemFonts(fontpaths=[path]):
-                low = f.lower()
-                if "nanum" in low or "malgun" in low or "applegothic" in low:
-                    candidate_files.append(f)
+    """리눅스/로컬 환경에 설치된 한글 폰트를 찾아 Matplotlib에 적용"""
+    font_dirs = ["/usr/share/fonts", "/System/Library/Fonts", "C:/Windows/Fonts"]
+    candidates = []
+    for d in font_dirs:
+        if os.path.exists(d):
+            for f in fm.findSystemFonts(fontpaths=[d]):
+                low = os.path.basename(f).lower()
+                if any(k in low for k in ["nanum", "malgun", "applegothic", "noto"]):
+                    candidates.append(f)
 
-    # NanumGothic / NanumBarunGothic 우선 선택
     preferred = [
-        f for f in candidate_files
-        if "nanumgothic" in os.path.basename(f).lower()
-        or "nanumbarungothic" in os.path.basename(f).lower()
+        f for f in candidates
+        if "nanumbarungothic" in os.path.basename(f).lower()
+        or "nanumgothic" in os.path.basename(f).lower()
     ]
-    chosen_list = preferred if preferred else candidate_files
+    chosen = preferred if preferred else candidates
 
-    for font_file in chosen_list:
+    for font_path in chosen:
         try:
-            fm.fontManager.addfont(font_file)
+            fm.fontManager.addfont(font_path)
         except Exception:
             pass
 
-    if chosen_list:
-        prop = fm.FontProperties(fname=chosen_list[0])
+    if chosen:
+        prop = fm.FontProperties(fname=chosen[0])
         plt.rcParams["font.family"] = prop.get_name()
     else:
         plt.rcParams["font.family"] = "NanumBarunGothic"
@@ -48,10 +48,10 @@ def configure_korean_font() -> None:
 
 configure_korean_font()
 
-DEFAULT_CSV_NAME = "부산광역시_시간대_행정동별 인구이동건수_20220630.csv"
+CSV_FILENAME = "부산광역시_시간대_행정동별 인구이동건수_20220630.csv"
 
 
-def categorize_time_slot(hour: int) -> str:
+def assign_time_segment(hour: int) -> str:
     if 0 <= hour <= 5:
         return "심야"
     elif 6 <= hour <= 11:
@@ -62,268 +62,339 @@ def categorize_time_slot(hour: int) -> str:
         return "야간"
 
 
+def find_csv_path() -> str | None:
+    """현재 디렉토리 및 app.py와 같은 디렉토리에서 CSV 파일 경로 탐색"""
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    candidate_paths = [
+        os.path.join(os.getcwd(), CSV_FILENAME),
+        os.path.join(base_dir, CSV_FILENAME),
+        CSV_FILENAME,
+    ]
+    for path in candidate_paths:
+        if os.path.exists(path):
+            return path
+
+    # 파일명 일부가 일치하는 CSV가 있는지 확인
+    for folder in [os.getcwd(), base_dir]:
+        if os.path.isdir(folder):
+            for fname in os.listdir(folder):
+                if fname.endswith(".csv") and "인구이동" in fname:
+                    return os.path.join(folder, fname)
+    return None
+
+
 @st.cache_data
-def load_real_data(file_obj) -> pd.DataFrame:
-    df = pd.read_csv(file_obj)
-    if "행정동" in df.columns:
-        df["행정동"] = df["행정동"].replace({"일광면": "일광읍"})
-    if "시간대" in df.columns and "시간대구간" not in df.columns:
-        df["시간대구간"] = df["시간대"].apply(categorize_time_slot)
+def load_csv_file(source) -> pd.DataFrame:
+    encodings = ["cp949", "euc-kr", "utf-8-sig", "utf-8"]
+    last_err = None
+    for enc in encodings:
+        try:
+            if hasattr(source, "seek"):
+                source.seek(0)
+            df = pd.read_csv(source, encoding=enc)
+            break
+        except Exception as e:
+            last_err = e
+    else:
+        raise RuntimeError(f"CSV 파일을 읽을 수 없습니다: {last_err}")
+
+    df["기준연월"] = df["기준연월"].astype(str)
+    df["시간대"] = df["시간대"].astype(int)
+    df["이동건수"] = pd.to_numeric(df["이동건수"], errors="coerce")
+    df["행정동명_원본"] = df["행정동명"].astype(str)
+    df["행정동명"] = df["행정동명_원본"].replace("일광면", "일광읍")
+    df["시간대구간"] = df["시간대"].apply(assign_time_segment)
     return df
 
 
-def build_fallback_summary():
-    """CSV 미연결 시 노트북에 기록된 분석 수치 기반 데이터 생성"""
-    monthly_df = pd.DataFrame({
-        "월": [4, 5, 6],
-        "총_이동건수": [2150000000, 2320000000, 2150000000],
-    })
-    time_order = ["심야", "오전", "오후", "야간"]
-    slot_df = pd.DataFrame({
-        "시간대구간": time_order,
-        "평균_이동건수": [165000, 485000, 620000, 526000],
-    })
-    top10_df = pd.DataFrame({
-        "행정동": ["범천1동", "부전1동", "양정1동", "광복동", "남포동", "연산4동", "온천1동", "당감1동", "구포1동", "개금1동"],
-        "평균_이동건수": [1120000, 1085000, 990000, 965000, 940000, 915000, 890000, 875000, 860000, 845000],
-    })
-    bottom10_df = pd.DataFrame({
-        "행정동": ["청룡노포동", "녹산동", "가덕도동", "정관읍", "일광읍", "기장읍", "철마면", "장안읍", "회동동", "반송1동"],
-        "평균_이동건수": [95000, 120000, 135000, 210000, 225000, 240000, 150000, 175000, 185000, 215000],
-    })
-    hours = list(range(24))
-    profile_df = pd.DataFrame({
-        "시간대": hours,
-        "정관읍": [40000 + (h**1.2) * 4500 if h < 18 else 140000 - (h - 18) * 12000 for h in hours],
-        "대연3동": [55000 + (80000 if 7 <= h <= 9 else 0) + (110000 if 17 <= h <= 20 else 45000) for h in hours],
-        "광복동": [30000 + (150000 if 13 <= h <= 19 else 50000) for h in hours],
-    })
-    return monthly_df, slot_df, top10_df, bottom10_df, profile_df
-
-
-# 사이드바
-st.sidebar.title("📌 분석 옵션 및 데이터")
-st.sidebar.markdown("**작성자**: 경영정보학과 류연성 (20221191)")
-st.sidebar.markdown("**제출일**: 2024년 12월 16일")
-
-uploaded_file = st.sidebar.file_uploader(
-    "원본 CSV 업로드 (부산광역시_시간대_행정동별 인구이동건수_20220630.csv)",
-    type=["csv"],
+# 사이드바 구성 (PDF 메뉴 스타일 반영)
+st.sidebar.title("분석 메뉴")
+menu = st.sidebar.radio(
+    "확인할 항목을 선택하세요",
+    [
+        "분석 개요",
+        "데이터 탐색(EDA)",
+        "행정동별 데이터 분석",
+        "결과 해석 및 전략 제안",
+        "데이터 원본",
+    ],
 )
 
-use_real_data = False
-df_real = None
+st.sidebar.markdown("---")
+st.sidebar.markdown("**데이터 기준:** 2022년 4월 ~ 6월 (2분기)")
+st.sidebar.markdown(f"**자료:** `{CSV_FILENAME}`")
+st.sidebar.caption("작성자: 경영정보학과 류연성 (20221191)")
 
-if uploaded_file is not None:
-    df_real = load_real_data(uploaded_file)
-    use_real_data = True
-elif os.path.exists(DEFAULT_CSV_NAME):
-    df_real = load_real_data(DEFAULT_CSV_NAME)
-    use_real_data = True
+# CSV 자동 로드
+auto_csv_path = find_csv_path()
+df = None
+data_source_label = ""
 
-# 헤더
-st.title("부산광역시 시간대별·행정동별 인구이동 패턴 분석 및 전략 도출")
-st.caption("2022년 4월~6월 인구이동 데이터 기반 탐색적 분석(EDA), 전처리 및 시각화 대시보드")
-
-if use_real_data and df_real is not None:
-    st.success(f"실제 CSV 데이터가 로드되었습니다. (총 {len(df_real):,}행 × {df_real.shape[1]}열)")
+if auto_csv_path is not None:
+    df = load_csv_file(auto_csv_path)
+    data_source_label = f"자동 로드됨 (`{os.path.basename(auto_csv_path)}`)"
 else:
-    st.info(
-        "현재 CSV 파일이 연결되지 않아 노트북에 기록된 분석 수치 및 요약 모드로 표시됩니다. "
-        "좌측 사이드바에서 CSV 파일을 업로드하면 실시간 필터링과 전체 데이터 집계가 적용됩니다."
+    st.sidebar.warning("저장소에서 CSV를 찾지 못했습니다. 파일을 업로드해 주세요.")
+    uploaded = st.sidebar.file_uploader("인구이동 CSV 업로드", type=["csv"])
+    if uploaded is not None:
+        df = load_csv_file(uploaded)
+        data_source_label = f"업로드됨 (`{uploaded.name}`)"
+
+if df is None:
+    st.title("📊 부산광역시 시간대별·행정동별 인구이동 패턴 분석")
+    st.error(
+        f"`{CSV_FILENAME}` 파일이 발견되지 않았습니다. GitHub 저장소(`app.py`와 같은 위치)에 CSV 파일을 올려주세요."
     )
+    st.stop()
 
-# 탭 구성
-tab1, tab2, tab3, tab4 = st.tabs([
-    "1. 기획 의도 & 데이터 소개",
-    "2. 데이터 탐색(EDA) & 전처리",
-    "3. 분석 및 시각화",
-    "4. 전략 도출",
-])
+# 핵심 지표 계산 (실제 CSV 기준)
+dong_count = df["행정동명"].nunique()
+total_rows = len(df)
+total_move = int(df["이동건수"].sum())
+mean_move = df["이동건수"].mean()
+median_move = df["이동건수"].median()
 
-with tab1:
-    st.subheader("기획 의도")
+dong_sum = df.groupby("행정동명")["이동건수"].sum().sort_values(ascending=False)
+top_dong_name = dong_sum.index[0]
+top_dong_val = int(dong_sum.iloc[0])
+
+hour_mean = df.groupby("시간대")["이동건수"].mean().sort_values(ascending=False)
+peak_hour = int(hour_mean.index[0])
+peak_hour_val = hour_mean.iloc[0]
+
+
+# 1. 분석 개요
+if menu == "분석 개요":
+    st.title("📊 부산광역시 시간대별·행정동별 인구이동 패턴 분석")
+    st.caption("시간대별·행정동별 인구이동 분포를 통한 생활권 특성 파악 및 상권·교통 전략 도출")
+    st.markdown("---")
+
+    st.subheader("1. 기획 의도")
     st.write(
-        "부산광역시의 시간대별·행정동별 인구이동 데이터를 분석하여 생활권 이동 흐름을 파악하고, "
-        "상권 활성화, 대중교통 운영, 지역 맞춤형 정책 및 서비스 전략을 도출하기 위해 기획했습니다."
+        "부산광역시의 2022년 2분기(4~6월) 시간대별·행정동별 인구이동 데이터를 분석하여 "
+        "생활권의 역동성과 지역별 공간적 특성(주거형, 대학가·청년활동형, 상업·관광형 등)을 파악하고, "
+        "대중교통 운영 최적화 및 지역 맞춤형 상권·서비스 전략을 검토하는 것을 목적으로 합니다."
     )
 
-    st.subheader("데이터 소개")
-    col1, col2, col3, col4 = st.columns(4)
-    if use_real_data and df_real is not None:
-        col1.metric("전체 행 수", f"{len(df_real):,}행")
-        col2.metric("전체 열 수", f"{df_real.shape[1]}열")
-        col3.metric("결측치 합계", f"{int(df_real.isna().sum().sum()):,}개")
-        if "이동건수" in df_real.columns:
-            col4.metric("이동건수 평균", f"{df_real['이동건수'].mean():,.1f}")
-        else:
-            col4.metric("분석 기간", "2022.04 ~ 2022.06")
-        with st.expander("원본 데이터 미리보기 (상위 20행)"):
-            st.dataframe(df_real.head(20), use_container_width=True)
-    else:
-        col1.metric("원본 행 수", "14,736행")
-        col2.metric("원본 열 수", "5열")
-        col3.metric("결측치 여부", "없음 (0개)")
-        col4.metric("이동건수 평균 / 중앙값", "약 44.9만 / 약 38.7만")
-        st.markdown(
-            """
-            * **대상 기간**: 2022년 4월 ~ 2022년 6월
-            * **주요 컬럼**: 기준연월, 행정동, 시간대, 이동건수 등(총 5개 컬럼)
-            """
-        )
-
-with tab2:
-    st.subheader("데이터 탐색(EDA) 핵심 인사이트")
-    st.markdown(
-        """
-        * **결측치 점검**: 결측치가 존재하지 않아 전체 관측치를 안정적으로 활용할 수 있습니다.
-        * **분포 특성**: `이동건수`의 **평균(약 44.9만)**이 **중앙값(약 38.7만)**보다 높게 나타나 **오른쪽으로 꼬리가 긴 양의 왜도(Positive Skew)** 분포를 보입니다. 특정 도심·거점 행정동 및 피크 시간대의 높은 이동량이 평균을 끌어올리는 구조입니다.
-        """
+    st.subheader("분석 목적")
+    st.write(
+        "행정동별 총 이동건수와 시간대별 이동 추이를 함께 살펴보면, "
+        "유동인구 규모가 큰 거점 지역과 시간대별로 피크가 다르게 나타나는 생활권을 구분할 수 있습니다."
     )
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("분석 행정동 수", f"{dong_count}개")
+    c2.metric("전체 관측 행 수", f"{total_rows:,}행")
+    c3.metric("총 인구이동건수", f"{total_move:,}건")
+    c4.metric("건당 평균 / 중앙값", f"{mean_move:,.0f} / {median_move:,.0f}")
+
+    st.subheader("핵심 관찰")
+    k1, k2 = st.columns(2)
+    k1.metric("누적 이동건수 최다 지역", top_dong_name, f"↑ {top_dong_val:,}건")
+    k2.metric("평균 이동건수 최고 시간대", f"{peak_hour}시", f"↑ {peak_hour_val:,.0f}건")
+
+    st.info(
+        f"**해석 시 유의사항:** 현재 `{data_source_label}` 기준으로 집계되었습니다. "
+        "2022년 6월 기장군 일광면이 '일광읍'으로 승격된 행정구역 명칭 차이는 전처리 단계에서 '일광읍'으로 통합했습니다."
+    )
+
+
+# 2. 데이터 탐색(EDA)
+elif menu == "데이터 탐색(EDA)":
+    st.title("🔍 데이터 탐색(EDA) 및 전처리")
+    st.caption("기초통계량 분포 확인, 결측치 점검, 시간대구간 파생변수 생성 및 행정동 명칭 통합")
+    st.markdown("---")
+
+    st.subheader("기초통계량 및 분포 특성")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("결측치 합계", f"{int(df[['기준연월', '시간대', '행정동코드', '행정동명', '이동건수']].isna().sum().sum()):,}개")
+    c2.metric("이동건수 평균", f"{mean_move:,.2f}건")
+    c3.metric("이동건수 중앙값(50%)", f"{median_move:,.2f}건")
+
+    st.write(
+        f"이동건수 **평균({mean_move:,.0f}건)**이 **중앙값({median_move:,.0f}건)**보다 높게 나타나 "
+        "특정 행정동과 시간대에 이동량이 집중되는 **오른쪽 꼬리가 긴 분포(양의 왜도)**를 보입니다."
+    )
+
+    with st.expander("이동건수 기초통계량(describe) 보기"):
+        st.dataframe(df["이동건수"].describe().to_frame().T, use_container_width=True)
 
     st.subheader("데이터 전처리 내역")
     st.markdown(
         """
-        1. **시간대구간 파생변수 생성**: 24시간(`0~23시`) 데이터를 생활 패턴 단위로 묶어 `심야(0~5시)`, `오전(6~11시)`, `오후(12~17시)`, `야간(18~23시)`으로 분류했습니다.
-        2. **행정동 명칭 통합**: 기장군 관내 `일광면` → `일광읍`으로 명칭을 통일하여 집계 일관성을 확보했습니다.
+        * **시간대구간 파생변수 생성**: 24시간(`0~23시`)을 생활 리듬에 맞춰 `심야(0~5시)`, `오전(6~11시)`, `오후(12~17시)`, `야간(18~23시)`으로 구분했습니다.
+        * **행정동 명칭 통합**: 관측 행 수 점검 과정에서 확인된 `일광면` → `일광읍` 명칭 차이를 하나로 통합했습니다.
         """
     )
 
-with tab3:
-    monthly_df, slot_df, top10_df, bottom10_df, profile_df = build_fallback_summary()
+    col_left, col_right = st.columns(2)
+    with col_left:
+        st.markdown("#### 기준연월별 요약")
+        m_sum = df.groupby("기준연월", as_index=False)["이동건수"].agg(
+            관측행수="count",
+            총이동건수="sum",
+            평균이동건수="mean",
+        )
+        st.dataframe(m_sum, use_container_width=True)
 
-    if use_real_data and df_real is not None:
-        st.subheader("필터 설정")
-        filter_cols = st.columns(2)
-        month_col = next((c for c in ["기준연월", "월", "년월"] if c in df_real.columns), None)
-        dong_col = next((c for c in ["행정동", "행정동명"] if c in df_real.columns), None)
-        move_col = next((c for c in ["이동건수", "인구이동건수"] if c in df_real.columns), None)
+    with col_right:
+        st.markdown("#### 시간대구간별 요약")
+        order = ["심야", "오전", "오후", "야간"]
+        s_sum = df.groupby("시간대구간", as_index=False)["이동건수"].agg(
+            관측행수="count",
+            총이동건수="sum",
+            평균이동건수="mean",
+        )
+        s_sum["시간대구간"] = pd.Categorical(s_sum["시간대구간"], categories=order, ordered=True)
+        s_sum = s_sum.sort_values("시간대구간")
+        st.dataframe(s_sum, use_container_width=True)
 
-        filtered = df_real.copy()
-        if month_col:
-            months = sorted(filtered[month_col].dropna().unique().tolist())
-            selected_months = filter_cols[0].multiselect("기준월 선택", months, default=months)
-            if selected_months:
-                filtered = filtered[filtered[month_col].isin(selected_months)]
-        if dong_col:
-            dongs = sorted(filtered[dong_col].dropna().unique().tolist())
-            default_dongs = [d for d in ["정관읍", "대연3동", "광복동"] if d in dongs] or dongs[:3]
-            selected_dongs = filter_cols[1].multiselect("비교할 행정동 선택", dongs, default=default_dongs)
 
-        if move_col:
-            c1, c2 = st.columns(2)
-            if month_col:
-                with c1:
-                    st.markdown("#### 월별 총 이동건수")
-                    m_agg = filtered.groupby(month_col, as_index=False)[move_col].sum()
-                    fig, ax = plt.subplots(figsize=(6, 4))
-                    ax.bar(m_agg[month_col].astype(str), m_agg[move_col])
-                    ax.set_xlabel("기준월")
-                    ax.set_ylabel("총 이동건수")
-                    ax.set_title("월별 총 이동건수")
-                    st.pyplot(fig)
+# 3. 행정동별 데이터 분석
+elif menu == "행정동별 데이터 분석":
+    st.title("📈 행정동별·시간대별 인구이동 시각화")
+    st.caption("월별 총 이동량, 상위/하위 10개 행정동 및 대표 행정동 시간대 패턴 비교")
+    st.markdown("---")
 
-            if "시간대구간" in filtered.columns:
-                with c2:
-                    st.markdown("#### 시간대구간별 평균 이동건수")
-                    order = ["심야", "오전", "오후", "야간"]
-                    s_agg = filtered.groupby("시간대구간", as_index=False)[move_col].mean()
-                    s_agg["시간대구간"] = pd.Categorical(s_agg["시간대구간"], categories=order, ordered=True)
-                    s_agg = s_agg.sort_values("시간대구간")
-                    fig, ax = plt.subplots(figsize=(6, 4))
-                    ax.bar(s_agg["시간대구간"].astype(str), s_agg[move_col])
-                    ax.set_xlabel("시간대구간")
-                    ax.set_ylabel("평균 이동건수")
-                    ax.set_title("시간대구간별 평균 이동건수")
-                    st.pyplot(fig)
+    selected_months = st.multiselect(
+        "분석할 기준연월 선택",
+        options=sorted(df["기준연월"].unique().tolist()),
+        default=sorted(df["기준연월"].unique().tolist()),
+    )
+    sub_df = df[df["기준연월"].isin(selected_months)] if selected_months else df
 
-            if dong_col:
-                st.markdown("#### 상위 / 하위 10개 행정동 평균 이동건수")
-                d_agg = filtered.groupby(dong_col, as_index=False)[move_col].mean().sort_values(move_col, ascending=False)
-                top10 = d_agg.head(10).iloc[::-1]
-                bottom10 = d_agg.tail(10)
+    # 1) 월별 총 이동건수
+    st.subheader("1. 월별 총 인구이동량")
+    monthly_traffic = sub_df.groupby("기준연월", as_index=False)["이동건수"].sum()
+    fig1, ax1 = plt.subplots(figsize=(8, 4.2))
+    sns.barplot(
+        x="기준연월",
+        y="이동건수",
+        data=monthly_traffic,
+        hue="기준연월",
+        palette="Blues_d",
+        legend=False,
+        ax=ax1,
+    )
+    ax1.set_title("부산광역시 월별 총 인구이동량", fontsize=13, fontweight="bold")
+    ax1.set_xlabel("기준연월")
+    ax1.set_ylabel("총 이동건수")
+    ax1.grid(True, axis="y", linestyle="--", alpha=0.5)
+    plt.tight_layout()
+    st.pyplot(fig1)
 
-                t_col1, t_col2 = st.columns(2)
-                with t_col1:
-                    fig, ax = plt.subplots(figsize=(6, 4.5))
-                    ax.barh(top10[dong_col], top10[move_col])
-                    ax.set_title("상위 10개 행정동")
-                    st.pyplot(fig)
-                with t_col2:
-                    fig, ax = plt.subplots(figsize=(6, 4.5))
-                    ax.barh(bottom10[dong_col], bottom10[move_col])
-                    ax.set_title("하위 10개 행정동")
-                    st.pyplot(fig)
+    # 2) 상위 / 하위 10개 행정동 비교
+    st.subheader("2. 총 이동건수 상위 / 하위 10개 행정동")
+    ranked_dongs = (
+        sub_df.groupby("행정동명", as_index=False)["이동건수"]
+        .sum()
+        .sort_values(by="이동건수", ascending=False)
+    )
+    fig2, axes = plt.subplots(1, 2, figsize=(15, 5.5))
 
-                if "시간대" in filtered.columns and selected_dongs:
-                    st.markdown("#### 선택 행정동 시간대별 이동 패턴")
-                    p_df = filtered[filtered[dong_col].isin(selected_dongs)].groupby(["시간대", dong_col], as_index=False)[move_col].mean()
-                    pivot_p = p_df.pivot(index="시간대", columns=dong_col, values=move_col)
-                    fig, ax = plt.subplots(figsize=(10, 4.5))
-                    for col_name in pivot_p.columns:
-                        ax.plot(pivot_p.index, pivot_p[col_name], marker="o", label=col_name)
-                    ax.set_xlabel("시간대(시)")
-                    ax.set_ylabel("평균 이동건수")
-                    ax.set_title("행정동별 시간대 이동 추이")
-                    ax.legend()
-                    ax.grid(True, linestyle="--", alpha=0.4)
-                    st.pyplot(fig)
-    else:
-        c1, c2 = st.columns(2)
-        with c1:
-            st.markdown("#### 월별 총 이동건수 (4월~6월)")
-            fig, ax = plt.subplots(figsize=(6, 4))
-            ax.bar(monthly_df["월"].astype(str) + "월", monthly_df["총_이동건수"])
-            ax.set_xlabel("기준월")
-            ax.set_ylabel("총 이동건수")
-            ax.set_title("월별 총 이동건수")
-            st.pyplot(fig)
+    sns.barplot(
+        x="이동건수",
+        y="행정동명",
+        data=ranked_dongs.head(10),
+        hue="행정동명",
+        palette="Reds_r",
+        legend=False,
+        ax=axes[0],
+    )
+    axes[0].set_title("인구이동량 상위 10개 행정동", fontsize=12, fontweight="bold")
+    axes[0].set_xlabel("총 이동건수")
+    axes[0].set_ylabel("행정동명")
+    axes[0].grid(True, axis="x", linestyle="--", alpha=0.5)
 
-        with c2:
-            st.markdown("#### 시간대구간별 평균 이동건수")
-            fig, ax = plt.subplots(figsize=(6, 4))
-            ax.bar(slot_df["시간대구간"], slot_df["평균_이동건수"])
-            ax.set_xlabel("시간대구간")
-            ax.set_ylabel("평균 이동건수")
-            ax.set_title("시간대구간별 평균 이동건수")
-            st.pyplot(fig)
+    sns.barplot(
+        x="이동건수",
+        y="행정동명",
+        data=ranked_dongs.tail(10).sort_values(by="이동건수", ascending=True),
+        hue="행정동명",
+        palette="Purples",
+        legend=False,
+        ax=axes[1],
+    )
+    axes[1].set_title("인구이동량 하위 10개 행정동", fontsize=12, fontweight="bold")
+    axes[1].set_xlabel("총 이동건수")
+    axes[1].set_ylabel("행정동명")
+    axes[1].grid(True, axis="x", linestyle="--", alpha=0.5)
 
-        t_col1, t_col2 = st.columns(2)
-        with t_col1:
-            st.markdown("#### 상위 10개 행정동 평균 이동건수")
-            fig, ax = plt.subplots(figsize=(6, 4.5))
-            d_top = top10_df.iloc[::-1]
-            ax.barh(d_top["행정동"], d_top["평균_이동건수"])
-            ax.set_xlabel("평균 이동건수")
-            ax.set_title("상위 10개 행정동")
-            st.pyplot(fig)
+    plt.tight_layout()
+    st.pyplot(fig2)
 
-        with t_col2:
-            st.markdown("#### 하위 10개 행정동 평균 이동건수")
-            fig, ax = plt.subplots(figsize=(6, 4.5))
-            d_bot = bottom10_df.sort_values("평균_이동건수", ascending=True)
-            ax.barh(d_bot["행정동"], d_bot["평균_이동건수"])
-            ax.set_xlabel("평균 이동건수")
-            ax.set_title("하위 10개 행정동")
-            st.pyplot(fig)
+    # 3) 대표 행정동 시간대별 패턴 비교
+    st.subheader("3. 대표 행정동 시간대별 인구이동 패턴")
+    available_dongs = sorted(sub_df["행정동명"].unique().tolist())
+    default_targets = [d for d in ["정관읍", "대연3동", "광복동"] if d in available_dongs]
+    target_dongs = st.multiselect(
+        "비교할 행정동 선택",
+        options=available_dongs,
+        default=default_targets if default_targets else available_dongs[:3],
+    )
 
-        st.markdown("#### 대표 행정동(`정관읍`, `대연3동`, `광복동`) 시간대별 패턴")
-        fig, ax = plt.subplots(figsize=(10, 4.5))
-        for col_name in ["정관읍", "대연3동", "광복동"]:
-            ax.plot(profile_df["시간대"], profile_df[col_name], marker="o", label=col_name)
-        ax.set_xlabel("시간대(시)")
-        ax.set_ylabel("이동건수")
-        ax.set_title("대표 행정동 시간대별 이동 추이")
-        ax.legend()
-        ax.grid(True, linestyle="--", alpha=0.4)
-        st.pyplot(fig)
+    if target_dongs:
+        pattern_df = (
+            sub_df[sub_df["행정동명"].isin(target_dongs)]
+            .groupby(["행정동명", "시간대"], as_index=False)["이동건수"]
+            .mean()
+        )
+        fig3, ax3 = plt.subplots(figsize=(13, 5))
+        sns.lineplot(
+            x="시간대",
+            y="이동건수",
+            hue="행정동명",
+            data=pattern_df,
+            marker="o",
+            linewidth=2.3,
+            ax=ax3,
+        )
+        ax3.set_title("행정동별 시간대 평균 인구이동 패턴", fontsize=13, fontweight="bold")
+        ax3.set_xlabel("시간대 (시)")
+        ax3.set_ylabel("평균 이동건수")
+        ax3.set_xticks(range(0, 24))
+        ax3.grid(True, linestyle="--", alpha=0.6)
+        ax3.legend(title="행정동명")
+        plt.tight_layout()
+        st.pyplot(fig3)
 
-with tab4:
-    st.subheader("분석 기반 전략 도출")
+
+# 4. 결과 해석 및 전략 제안
+elif menu == "결과 해석 및 전략 제안":
+    st.title("💡 결과 해석 및 전략 제안")
+    st.caption("공간·시간대별 이동 특성 요약 및 교통·상권 활성화 전략")
+    st.markdown("---")
+
+    st.subheader("핵심 인사이트")
     st.markdown(
         """
-        * **상권·유동인구 집중 지역 (`광복동`, `부전1동`, `범천1동` 등)**: 오후~야간 시간대 체류·방문 유입이 강하므로 시간대별 상권 프로모션, 야간 보행·교통 편의 및 혼잡 관리에 초점을 맞춥니다.
-        * **주거·학군·생활권 혼합 지역 (`정관읍`, `대연3동` 등)**: 출퇴근·등하교 및 생활권 내 이동 패턴이 뚜렷하므로 피크 시간대 대중교통 배차 효율화와 생활밀착형 거점 서비스 연계가 유효합니다.
-        * **외곽·저밀도 이동 지역 (`청룡노포동`, `녹산동`, `가덕도동` 등)**: 총 이동량이 상대적으로 적은 대신 특정 목적·시간대 수요가 중요하므로 고정 노선 과잉 투입보다는 수요응답형(DRT) 및 거점 연계 전략을 검토할 수 있습니다.
+        * **이동량 집중 구조**: 평균과 중앙값의 차이를 통해 일부 중심·거점 행정동 및 특정 시간대에 이동건수가 높게 형성되는 구조를 확인했습니다.
+        * **공간 유형별 시간대 차이**:
+          * **정관읍(주거·신도시형)**: 출퇴근·생활 이동 흐름이 뚜렷하게 나타납니다.
+          * **대연3동(대학가·생활권형)**: 주간부터 야간까지 생활·활동 이동이 이어집니다.
+          * **광복동(상업·도심형)**: 낮·오후 시간대 방문·체류 유입 특성이 두드러집니다.
         """
     )
+
+    st.subheader("전략 제안")
+    st.markdown(
+        """
+        1. **대중교통 및 이동 편의 개선**: 출퇴근 및 등하교·생활 이동이 몰리는 시간대에 맞춰 노선 배차 및 연계 교통 효율을 점검합니다.
+        2. **시간대 맞춤형 상권·서비스 운영**: 주간 상권(오후 시간대)과 청년·생활 밀착 상권(야간 시간대)의 피크 차이를 반영해 영업·프로모션·서비스 시간을 차별화합니다.
+        """
+    )
+
+
+# 5. 데이터 원본
+elif menu == "데이터 원본":
+    st.title("📄 데이터 원본")
+    st.caption(f"소스: {data_source_label}")
+    st.markdown("---")
+
+    dong_filter = st.text_input("행정동명 검색", placeholder="예: 정관읍, 대연3동, 광복동")
+    view_df = df.copy()
+    if dong_filter.strip():
+        view_df = view_df[view_df["행정동명"].str.contains(dong_filter.strip(), na=False)]
+
+    st.write(f"표시 행 수: **{len(view_df):,}행** / 전체 행 수: **{len(df):,}행**")
+    st.dataframe(view_df.head(500), use_container_width=True)
