@@ -74,7 +74,6 @@ def find_csv_path() -> str | None:
         if os.path.exists(path):
             return path
 
-    # 파일명 일부가 일치하는 CSV가 있는지 확인
     for folder in [os.getcwd(), base_dir]:
         if os.path.isdir(folder):
             for fname in os.listdir(folder):
@@ -107,7 +106,7 @@ def load_csv_file(source) -> pd.DataFrame:
     return df
 
 
-# 사이드바 구성 (PDF 메뉴 스타일 반영)
+# 사이드바 구성
 st.sidebar.title("분석 메뉴")
 menu = st.sidebar.radio(
     "확인할 항목을 선택하세요",
@@ -147,7 +146,7 @@ if df is None:
     )
     st.stop()
 
-# 핵심 지표 계산 (실제 CSV 기준)
+# 핵심 지표 계산
 dong_count = df["행정동명"].nunique()
 total_rows = len(df)
 total_move = int(df["이동건수"].sum())
@@ -162,6 +161,10 @@ hour_mean = df.groupby("시간대")["이동건수"].mean().sort_values(ascending
 peak_hour = int(hour_mean.index[0])
 peak_hour_val = hour_mean.iloc[0]
 
+junggwan_df = df[df["행정동명"] == "정관읍"]
+junggwan_sum = int(junggwan_df["이동건수"].sum()) if len(junggwan_df) > 0 else 0
+junggwan_mean = junggwan_df["이동건수"].mean() if len(junggwan_df) > 0 else 0.0
+
 
 # 1. 분석 개요
 if menu == "분석 개요":
@@ -172,7 +175,7 @@ if menu == "분석 개요":
     st.subheader("1. 기획 의도")
     st.write(
         "부산광역시의 2022년 2분기(4~6월) 시간대별·행정동별 인구이동 데이터를 분석하여 "
-        "생활권의 역동성과 지역별 공간적 특성(주거형, 대학가·청년활동형, 상업·관광형 등)을 파악하고, "
+        "생활권의 역동성과 지역별 공간적 특성(주거·신도시형, 대학가·생활권형, 상업·도심형 등)을 파악하고, "
         "대중교통 운영 최적화 및 지역 맞춤형 상권·서비스 전략을 검토하는 것을 목적으로 합니다."
     )
 
@@ -193,6 +196,13 @@ if menu == "분석 개요":
     k1.metric("누적 이동건수 최다 지역", top_dong_name, f"↑ {top_dong_val:,}건")
     k2.metric("평균 이동건수 최고 시간대", f"{peak_hour}시", f"↑ {peak_hour_val:,.0f}건")
 
+    st.markdown("#### 왜 '정관읍'이 가장 높게 나타날까?")
+    st.write(
+        f"**정관읍**은 2분기 누적 이동건수 **{junggwan_sum:,}건**(시간대별 평균 약 **{junggwan_mean:,.0f}건**)으로 전체 행정동 중 가장 높게 집계됩니다. "
+        "일반적인 소규모 도심 '동'과 달리 대규모 신도시 주거단지와 생활권이 넓게 형성된 '읍' 단위 지역이라 "
+        "일상적인 생활·통근·주거권 이동이 꾸준히 누적되기 때문입니다."
+    )
+
     st.info(
         f"**해석 시 유의사항:** 현재 `{data_source_label}` 기준으로 집계되었습니다. "
         "2022년 6월 기장군 일광면이 '일광읍'으로 승격된 행정구역 명칭 차이는 전처리 단계에서 '일광읍'으로 통합했습니다."
@@ -207,7 +217,10 @@ elif menu == "데이터 탐색(EDA)":
 
     st.subheader("기초통계량 및 분포 특성")
     c1, c2, c3 = st.columns(3)
-    c1.metric("결측치 합계", f"{int(df[['기준연월', '시간대', '행정동코드', '행정동명', '이동건수']].isna().sum().sum()):,}개")
+    c1.metric(
+        "결측치 합계",
+        f"{int(df[['기준연월', '시간대', '행정동코드', '행정동명', '이동건수']].isna().sum().sum()):,}개",
+    )
     c2.metric("이동건수 평균", f"{mean_move:,.2f}건")
     c3.metric("이동건수 중앙값(50%)", f"{median_move:,.2f}건")
 
@@ -226,6 +239,14 @@ elif menu == "데이터 탐색(EDA)":
         * **행정동 명칭 통합**: 관측 행 수 점검 과정에서 확인된 `일광면` → `일광읍` 명칭 차이를 하나로 통합했습니다.
         """
     )
+
+    ilgwang_raw = df[df["행정동명_원본"].str.contains("일광", na=False)]
+    if len(ilgwang_raw) > 0:
+        with st.expander("일광면 → 일광읍 명칭 통합 점검 내역 보기"):
+            st.dataframe(
+                ilgwang_raw.groupby(["기준연월", "행정동명_원본", "행정동명"], as_index=False).size().rename(columns={"size": "관측행수"}),
+                use_container_width=True,
+            )
 
     col_left, col_right = st.columns(2)
     with col_left:
@@ -323,6 +344,11 @@ elif menu == "행정동별 데이터 분석":
     plt.tight_layout()
     st.pyplot(fig2)
 
+    st.caption(
+        "상위권에는 정관읍·기장읍 등 대규모 주거·생활 거점과 녹산동 등 산업·물류 거점이 포함되어, "
+        "단일 상업 중심지보다 광역·생활권 이동 총량이 크게 나타나는 특징이 있습니다."
+    )
+
     # 3) 대표 행정동 시간대별 패턴 비교
     st.subheader("3. 대표 행정동 시간대별 인구이동 패턴")
     available_dongs = sorted(sub_df["행정동명"].unique().tolist())
@@ -358,6 +384,15 @@ elif menu == "행정동별 데이터 분석":
         plt.tight_layout()
         st.pyplot(fig3)
 
+        st.markdown("#### 선택 행정동 요약 비교")
+        summary_table = (
+            sub_df[sub_df["행정동명"].isin(target_dongs)]
+            .groupby("행정동명", as_index=False)["이동건수"]
+            .agg(누적_이동건수="sum", 시간대별_평균="mean", 최대_이동건수="max", 최소_이동건수="min")
+            .sort_values("누적_이동건수", ascending=False)
+        )
+        st.dataframe(summary_table, use_container_width=True)
+
 
 # 4. 결과 해석 및 전략 제안
 elif menu == "결과 해석 및 전략 제안":
@@ -368,19 +403,20 @@ elif menu == "결과 해석 및 전략 제안":
     st.subheader("핵심 인사이트")
     st.markdown(
         """
-        * **이동량 집중 구조**: 평균과 중앙값의 차이를 통해 일부 중심·거점 행정동 및 특정 시간대에 이동건수가 높게 형성되는 구조를 확인했습니다.
-        * **공간 유형별 시간대 차이**:
-          * **정관읍(주거·신도시형)**: 출퇴근·생활 이동 흐름이 뚜렷하게 나타납니다.
-          * **대연3동(대학가·생활권형)**: 주간부터 야간까지 생활·활동 이동이 이어집니다.
-          * **광복동(상업·도심형)**: 낮·오후 시간대 방문·체류 유입 특성이 두드러집니다.
+        * **이동량 집중 및 지역 성격 차이**: 평균과 중앙값의 차이를 통해 일부 거점 행정동과 시간대에 이동건수가 집중되는 구조를 확인했습니다. 특히 `정관읍`은 넓은 신도시 주거·생활권이 결합된 읍 단위 특성상 전체 이동건수 총량이 가장 높게 나타납니다.
+        * **공간 유형별 이동 특성 비교**:
+          * **정관읍(주거·신도시형)**: 대규모 주거 및 생활권 이동이 바탕이 되어 전체 이동건수 규모가 가장 크고, 출퇴근·생활 리듬에 따른 이동 흐름이 뚜렷합니다.
+          * **대연3동(대학가·생활권형)**: 학업·청년 활동과 주거 생활이 맞물려 주간부터 야간까지 활발한 이동이 이어집니다.
+          * **광복동(상업·도심형)**: 면적이나 상주 거주 규모에 비해 상업·방문 유입 특성이 두드러지며 시간대별 방문 패턴 차이가 나타납니다.
         """
     )
 
     st.subheader("전략 제안")
     st.markdown(
         """
-        1. **대중교통 및 이동 편의 개선**: 출퇴근 및 등하교·생활 이동이 몰리는 시간대에 맞춰 노선 배차 및 연계 교통 효율을 점검합니다.
-        2. **시간대 맞춤형 상권·서비스 운영**: 주간 상권(오후 시간대)과 청년·생활 밀착 상권(야간 시간대)의 피크 차이를 반영해 영업·프로모션·서비스 시간을 차별화합니다.
+        1. **대중교통 및 생활권 연계 강화**: 이동 총량이 크고 출퇴근·생활 이동이 집중되는 `정관읍` 등 외곽·신도시 거점을 중심으로 버스 배차 및 주요 도심 연계 교통 효율을 점검합니다.
+        2. **시간대 맞춤형 상권·서비스 운영**: 상업·방문 유입이 집중되는 주간 시간대와 대학가·생활권의 야간 활동 시간대 특성을 반영해 프로모션 및 영업·서비스 운영을 차별화합니다.
+        3. **지표 해석의 입체화**: 총 이동건수(규모)뿐 아니라 시간대별 변동 폭과 지역 면적·생활권 성격을 함께 고려해 정책·비즈니스 우선순위를 설정합니다.
         """
     )
 
