@@ -241,10 +241,8 @@ elif menu == "데이터 탐색(EDA)":
 
     st.subheader("데이터 전처리 내역")
     st.markdown(
-        """
-        * **시간대구간 파생변수 생성**: 24시간(`0~23시`)을 생활 리듬에 맞춰 `심야(0~5시)`, `오전(6~11시)`, `오후(12~17시)`, `야간(18~23시)`으로 구분했습니다.
-        * **행정동 명칭 통합**: 관측 행 수 점검 과정에서 확인된 `일광면` → `일광읍` 명칭 차이를 하나로 통합했습니다.
-        """
+        "* **시간대구간 파생변수 생성**: 24시간(`0~23시`)을 생활 리듬에 맞춰 `심야(0~5시)`, `오전(6~11시)`, `오후(12~17시)`, `야간(18~23시)`으로 구분했습니다.\n"
+        "* **행정동 명칭 통합**: 관측 행 수 점검 과정에서 확인된 `일광면` → `일광읍` 명칭 차이를 하나로 통합했습니다."
     )
 
     ilgwang_raw = df[df["행정동명_원본"].str.contains("일광", na=False)]
@@ -384,43 +382,4 @@ elif menu == "행정동별 데이터 분석":
             linewidth=2.3,
             ax=ax3,
         )
-        ax3.set_title("행정동별 시간대 평균 인구이동 패턴", fontsize=13, fontweight="bold")
-        ax3.set_xlabel("시간대 (시)")
-        ax3.set_ylabel("평균 이동건수")
-        ax3.set_xticks(range(0, 24))
-        ax3.grid(True, linestyle="--", alpha=0.6)
-        ax3.legend(title="행정동명")
-        plt.tight_layout()
-        st.pyplot(fig3)
-
-        st.markdown("#### 선택 행정동 요약 비교")
-        summary_table = (
-            sub_df[sub_df["행정동명"].isin(target_dongs)]
-            .groupby("행정동명", as_index=False)["이동건수"]
-            .agg(
-                누적_이동건수="sum",
-                시간대별_평균="mean",
-                최대_이동건수="max",
-                최소_이동건수="min",
-            )
-            .sort_values("누적_이동건수", ascending=False)
-        )
-        st.dataframe(summary_table, use_container_width=True)
-
-
-# 4. 결과 해석 및 전략 제안
-elif menu == "결과 해석 및 전략 제안":
-    st.title("💡 결과 해석 및 전략 제안")
-    st.caption("데이터 수치 기반 공간·시간대별 이동 특성 해석 및 교통·상권 활성화 전략")
-    st.markdown("---")
-
-    st.subheader("4.1 핵심 인사이트 (데이터 근거)")
-    st.markdown(
-        """
-        * **이동량 집중과 분포 왜곡**: 전체 `이동건수` 평균(약 44.9만 건)이 중앙값(약 38.7만 건)을 상회하는 양의 왜도 분포를 보여, 소수 거점 행정동 및 특정 시간대에 이동 수요가 집중되는 구조를 확인했습니다.
-        * **대표 행정동별 시공간 패턴 차이**:
-          * **정관읍(신도시·주거 생활권형 — 누적 약 1.37억 건, 시간 평균 약 189.9만 건)**: 대규모 주거·생활권이 결합된 '읍' 단위 특성상 전반적인 이동 총량이 가장 높으며, 심야·야간(약 192만~202만 건)과 오전·생활 이동이 이어집니다.
-          * **대연3동(대학가·생활권 혼합형 —
-
-    st.write(f"표시 행 수: **{len(view_df):,}행** / 전체 행 수: **{len(df):,}행**")
-    st.dataframe(view_df.head(500), use_container_width=True)
+        ax3.set_title("행정동별 시간대 평균 인구이동 패턴", fontsize=
